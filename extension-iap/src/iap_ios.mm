@@ -41,6 +41,31 @@ struct IAP
 
 IAP g_IAP;
 
+static uint64_t AddPendingRequest(lua_State* L, int callback_index)
+{
+    dmScript::LuaCallbackInfo* callback = dmScript::CreateCallback(L, callback_index);
+    if (!callback) {
+        return 0;
+    }
+    IAPPendingRequest request = { ++g_IAP.m_NextRequestId, callback };
+    if (g_IAP.m_PendingRequests.Full()) {
+        g_IAP.m_PendingRequests.OffsetCapacity(4);
+    }
+    g_IAP.m_PendingRequests.Push(request);
+    return request.m_Id;
+}
+
+static dmScript::LuaCallbackInfo* TakePendingRequest(uint64_t request_id)
+{
+    for (uint32_t i = 0; i < g_IAP.m_PendingRequests.Size(); ++i) {
+        if (g_IAP.m_PendingRequests[i].m_Id == request_id) {
+            dmScript::LuaCallbackInfo* callback = g_IAP.m_PendingRequests[i].m_Callback;
+            g_IAP.m_PendingRequests.EraseSwap(i);
+            return callback;
+        }
+    }
+    return 0;
+}
 
 // The payload of the IAP_PRODUCT_RESULT command, the objects are retained
 struct IAPResponse
@@ -59,15 +84,7 @@ static void IAP_FreeResponse(IAPResponse* response)
 static void HandleProductResult(IAPCommand* cmd)
 {
     IAPResponse* response = (IAPResponse*)cmd->m_Data;
-
-    dmScript::LuaCallbackInfo* callback = 0;
-    for (uint32_t i = 0; i < g_IAP.m_PendingRequests.Size(); ++i) {
-        if (g_IAP.m_PendingRequests[i].m_Id == cmd->m_RequestId) {
-            callback = g_IAP.m_PendingRequests[i].m_Callback;
-            g_IAP.m_PendingRequests.EraseSwap(i);
-            break;
-        }
-    }
+    dmScript::LuaCallbackInfo* callback = TakePendingRequest(cmd->m_RequestId);
 
     if (!dmScript::IsCallbackValid(callback)) {
         dmLogError("No callback set");
@@ -220,6 +237,13 @@ static void HandlePurchaseResult(IAPCommand* cmd)
     [transaction release];
 }
 
+static void HandleCountryResult(IAPCommand* cmd)
+{
+    NSString* country = (NSString*)cmd->m_Data;
+    IAP_FinishCountryRequest(TakePendingRequest(cmd->m_RequestId), [country UTF8String], "App Store storefront is unavailable");
+    [country release];
+}
+
 static int IAP_ProcessPendingTransactions(lua_State* L)
 {
     [g_IAP.m_Store processPendingTransactions];
@@ -244,15 +268,11 @@ static int IAP_List(lua_State* L)
         lua_pop(L, 1);
     }
 
-    IAPPendingRequest request;
-    request.m_Id = ++g_IAP.m_NextRequestId;
-    request.m_Callback = dmScript::CreateCallback(L, 2);
-    if (g_IAP.m_PendingRequests.Full()) {
-        g_IAP.m_PendingRequests.OffsetCapacity(4);
+    uint64_t request_id = AddPendingRequest(L, 2);
+    if (!request_id) {
+        return 0;
     }
-    g_IAP.m_PendingRequests.Push(request);
 
-    uint64_t request_id = request.m_Id;
     [g_IAP.m_Store listProducts:product_identifiers completion:^(NSArray<IAPExtProduct*>* products, NSString* error) {
         IAPResponse* response = new IAPResponse;
         response->m_Products = [products retain];
@@ -364,6 +384,23 @@ static int IAP_GetProviderId(lua_State* L)
     return 1;
 }
 
+static int IAP_GetCountry(lua_State* L)
+{
+    uint64_t request_id = AddPendingRequest(L, 1);
+    if (!request_id) {
+        return 0;
+    }
+
+    [g_IAP.m_Store getCountryWithCompletion:^(NSString* country) {
+        IAPCommand cmd;
+        cmd.m_Command = IAP_COUNTRY_RESULT;
+        cmd.m_RequestId = request_id;
+        cmd.m_Data = [country retain];
+        IAP_Queue_Push(&g_IAP.m_CommandQueue, &cmd);
+    }];
+    return 0;
+}
+
 static const luaL_reg IAP_methods[] =
 {
     {"list", IAP_List},
@@ -373,6 +410,7 @@ static const luaL_reg IAP_methods[] =
     {"restore", IAP_Restore},
     {"set_listener", IAP_SetListener},
     {"get_provider_id", IAP_GetProviderId},
+    {"get_country", IAP_GetCountry},
     {"process_pending_transactions", IAP_ProcessPendingTransactions},
     {0, 0}
 };
@@ -412,6 +450,9 @@ static void IAP_OnCommand(IAPCommand* cmd, void*)
     case IAP_PURCHASE_RESULT:
         HandlePurchaseResult(cmd);
         break;
+    case IAP_COUNTRY_RESULT:
+        HandleCountryResult(cmd);
+        break;
 
     default:
         assert(false);
@@ -427,6 +468,9 @@ static void IAP_OnDiscardCommand(IAPCommand* cmd, void*)
         break;
     case IAP_PURCHASE_RESULT:
         [(IAPExtTransaction*)cmd->m_Data release];
+        break;
+    case IAP_COUNTRY_RESULT:
+        [(NSString*)cmd->m_Data release];
         break;
 
     default:

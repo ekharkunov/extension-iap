@@ -150,6 +150,13 @@ public final class Store: NSObject {
         }
     }
 
+    @objc public func getCountry(completion: @escaping (String?) -> Void) {
+        Task {
+            let country = await Storefront.current?.countryCode
+            deliver { completion(country) }
+        }
+    }
+
     @objc public func buy(_ ident: String) {
         report(StoreTransaction(ident: ident, state: .purchasing))
         Task {
