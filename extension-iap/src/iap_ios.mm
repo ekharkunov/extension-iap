@@ -34,6 +34,7 @@ struct IAP
     bool                        m_AutoFinishTransactions;
     dmScript::LuaCallbackInfo*  m_Listener;
     IAPCommandQueue             m_CommandQueue;
+    IAPCommandQueue             m_TransactionQueue;
     dmArray<IAPPendingRequest>  m_PendingRequests;
     uint64_t                    m_NextRequestId;
     IAPExtStore*                m_Store;
@@ -182,31 +183,28 @@ static void PushTransaction(lua_State* L, IAPExtTransaction* transaction)
     }
 }
 
-static void DeliverTransaction(IAPExtTransaction* transaction)
+// Returns false if there is no listener for the transaction
+static bool DeliverTransaction(IAPExtTransaction* transaction)
 {
     dmScript::LuaCallbackInfo* listener = g_IAP.m_Listener;
-    if (!listener) {
-        return;
-    }
-
-    // The same transaction can be queued twice, by Transaction.updates and iap.process_pending_transactions
-    NSString* trans_ident = transaction.transIdent;
-    if (!transaction.isRequested && trans_ident && [g_IAP.m_Store isTransactionFinished:trans_ident]) {
-        return;
-    }
-
     if (!dmScript::IsCallbackValid(listener)) {
-        dmLogError("No callback set");
-        return;
+        return false;
+    }
+
+    if (![g_IAP.m_Store shouldDeliver:transaction]) {
+        return true;
     }
 
     lua_State* L = dmScript::GetCallbackLuaContext(listener);
     int top = lua_gettop(L);
 
+    // The script that set the listener was deleted
     if (!dmScript::SetupCallback(listener))
     {
         assert(top == lua_gettop(L));
-        return;
+        dmScript::DestroyCallback(listener);
+        g_IAP.m_Listener = 0;
+        return false;
     }
 
     PushTransaction(L, transaction);
@@ -218,22 +216,32 @@ static void DeliverTransaction(IAPExtTransaction* transaction)
         lua_pushnil(L);
     }
 
-    dmScript::PCall(L, 3, 0);
+    int status = dmScript::PCall(L, 3, 0);
 
     dmScript::TeardownCallback(listener);
 
     assert(top == lua_gettop(L));
 
+    // The listener may have failed before it delivered the content
+    if (status != 0) {
+        return true;
+    }
+    [g_IAP.m_Store didDeliver:transaction];
+
     bool finishable = transaction.state == IAPExtTransactionStatePurchased || transaction.state == IAPExtTransactionStateRestored;
     if (finishable && g_IAP.m_AutoFinishTransactions) {
-        [g_IAP.m_Store finishTransaction:trans_ident];
+        [g_IAP.m_Store finishTransaction:transaction.transIdent];
     }
+    return true;
 }
 
 static void HandlePurchaseResult(IAPCommand* cmd)
 {
     IAPExtTransaction* transaction = (IAPExtTransaction*)cmd->m_Data;
-    DeliverTransaction(transaction);
+    if (!DeliverTransaction(transaction)) {
+        IAP_Queue_Push(&g_IAP.m_TransactionQueue, cmd);
+        return;
+    }
     [transaction release];
 }
 
@@ -366,10 +374,11 @@ static int IAP_SetListener(lua_State* L)
 {
     IAP* iap = &g_IAP;
 
+    dmScript::LuaCallbackInfo* listener = dmScript::CreateCallback(L, 1);
     if (iap->m_Listener)
         dmScript::DestroyCallback(iap->m_Listener);
 
-    iap->m_Listener = dmScript::CreateCallback(L, 1);
+    iap->m_Listener = listener;
     return 0;
 }
 
@@ -420,6 +429,7 @@ static dmExtension::Result InitializeIAP(dmExtension::Params* params)
     g_IAP.m_AutoFinishTransactions = dmConfigFile::GetInt(params->m_ConfigFile, "iap.auto_finish_transactions", 1) == 1;
 
     IAP_Queue_Create(&g_IAP.m_CommandQueue);
+    IAP_Queue_Create(&g_IAP.m_TransactionQueue);
 
     lua_State*L = params->m_L;
     int top = lua_gettop(L);
@@ -434,7 +444,7 @@ static dmExtension::Result InitializeIAP(dmExtension::Params* params)
         IAPCommand cmd;
         cmd.m_Command = IAP_PURCHASE_RESULT;
         cmd.m_Data = [transaction retain];
-        IAP_Queue_Push(&g_IAP.m_CommandQueue, &cmd);
+        IAP_Queue_Push(&g_IAP.m_TransactionQueue, &cmd);
     }];
 
     return dmExtension::RESULT_OK;
@@ -481,6 +491,10 @@ static void IAP_OnDiscardCommand(IAPCommand* cmd, void*)
 static dmExtension::Result UpdateIAP(dmExtension::Params* params)
 {
     IAP_Queue_Flush(&g_IAP.m_CommandQueue, IAP_OnCommand, 0);
+    // The transactions wait until there is a listener
+    if (dmScript::IsCallbackValid(g_IAP.m_Listener)) {
+        IAP_Queue_Flush(&g_IAP.m_TransactionQueue, IAP_OnCommand, 0);
+    }
     return dmExtension::RESULT_OK;
 }
 
@@ -492,6 +506,8 @@ static dmExtension::Result FinalizeIAP(dmExtension::Params* params)
 
     IAP_Queue_Flush(&g_IAP.m_CommandQueue, IAP_OnDiscardCommand, 0);
     IAP_Queue_Destroy(&g_IAP.m_CommandQueue);
+    IAP_Queue_Flush(&g_IAP.m_TransactionQueue, IAP_OnDiscardCommand, 0);
+    IAP_Queue_Destroy(&g_IAP.m_TransactionQueue);
 
     for (uint32_t i = 0; i < g_IAP.m_PendingRequests.Size(); ++i) {
         dmScript::DestroyCallback(g_IAP.m_PendingRequests[i].m_Callback);

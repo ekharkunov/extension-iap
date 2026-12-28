@@ -284,7 +284,11 @@
 
   - name: process_pending_transactions
     type: function
-    desc: Send the transactions that are not yet finished to the listener set with `iap.set_listener()`.
+    desc: Request purchases that the listener set with `iap.set_listener()` may not have handled yet. What is sent depends on the store.
+          On iOS [icon:ios] these are the unfinished transactions, except for refunded, upgraded and expired ones. Every call sends them again until they are finished.
+          On Google Play [icon:googleplay] these are the purchases that the user currently owns.
+          On Amazon [icon:amazon] these are the receipts that are new since the previous request.
+          On Facebook Canvas this function does nothing.
 
 #*****************************************************************************************************
 
