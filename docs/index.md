@@ -42,7 +42,8 @@ For Facebook Canvas you also need to add the [Facebook extension as a dependency
 On iOS the extension uses StoreKit 2, which is only available from Swift, so the extension contains [Swift sources](/manuals/extensions-swift). This has the following requirements:
 
 * iOS 15.0 or later, which is the minimum version of StoreKit 2.
-* A Defold version and a build server with support for Swift sources in native extensions. Older versions fail to build the project for iOS, and depending on the build server also for macOS, with an error such as `Swift sources are not supported by this Defold SDK version` or `'IAPExt-Swift.h' file not found`. Use an earlier [release](https://github.com/defold/extension-iap/releases) of the extension with those versions.
+* Defold 1.14.2 or later, which is the first version with support for Swift sources in native extensions. Older versions report that the extension requires a newer version of Defold, also if the project is only built for other platforms. Use an earlier [release](https://github.com/defold/extension-iap/releases) of the extension with those versions.
+* If you run your own build server, a version of it with support for Swift sources. Older versions fail to build the project for iOS, and sometimes also for macOS, with an error such as `'IAPExt-Swift.h' file not found`.
 
 
 ## Testing Google Play Billing with static responses

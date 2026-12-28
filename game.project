@@ -20,6 +20,7 @@ dependencies#0 = https://github.com/andsve/dirtylarry/archive/master.zip
 
 [library]
 include_dirs = extension-iap
+defold_min_version = 1.14.2
 
 [ios]
 bundle_identifier = com.defold.extension.iap
